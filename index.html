@@ -88,6 +88,7 @@
     margin: 0;
   }
   .controls {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 16px;
@@ -116,6 +117,53 @@
     flex: 0 0 140px;
     accent-color: var(--accent);
   }
+  .instrument {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+    user-select: none;
+  }
+  .instrument button {
+    font: inherit;
+    border: 1px solid var(--bg);
+    border-radius: 4px;
+    cursor: pointer;
+    background: var(--active);
+    color: var(--fg);
+    touch-action: none;
+  }
+  .instrument button:focus-visible { outline: 2px solid var(--accent); z-index: 2; }
+  .keys {
+    display: flex;
+    position: relative;
+    width: min(100%, 304px);
+    height: 68px;
+  }
+  .keys button {
+    width: 12.5%;
+    background: #ddd;
+    color: var(--panel);
+    display: grid;
+    align-items: end;
+    padding: 0 0 5px;
+  }
+  .keys .sharp {
+    position: absolute;
+    transform: translateX(-50%);
+    width: 8%;
+    height: 60%;
+    background: var(--panel);
+    color: var(--fg);
+    z-index: 1;
+  }
+  .instrument button:hover:enabled { border-color: var(--accent); }
+  .keys .playing { background: var(--accent); color: var(--bg); }
+  .octave { display: flex; align-items: center; gap: 8px; }
+  .octave button { width: 28px; height: 28px; font-size: 16px; }
+  .octave button:disabled { opacity: .35; cursor: default; }
+  .instrument output { display: block; margin-top: 6px; color: var(--accent); }
   .grid {
     display: grid;
     grid-template-columns: repeat(8, 1fr);
@@ -264,7 +312,13 @@
   let audioCtx = null;
   let masterGain = null;
   let currentSource = null;
-  const audioState = { enabled: false, volume: 0.3 };
+  const audioState = { enabled: false, volume: 0.3, octave: 4, note: 0 };
+  const heldNotes = new Map();
+
+  function frequency() {
+    const midi = 12 * (audioState.octave + 1) + audioState.note;
+    return 440 * 2 ** ((midi - 69) / 12);
+  }
 
   function ensureAudio() {
     if (audioCtx) return;
@@ -276,17 +330,28 @@
   }
 
   function stopAudio() {
-    if (currentSource) {
-      try { currentSource.stop(); } catch (e) {}
-      try { currentSource.disconnect(); } catch (e) {}
-      currentSource = null;
-    }
+    if (!currentSource) return;
+    const { src, gain } = currentSource;
+    const now = audioCtx.currentTime;
+    const level = gain.value;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(level, now);
+    gain.linearRampToValueAtTime(0, now + 0.005);
+    src.stop(now + 0.005);
+    currentSource = null;
   }
 
   function playCurrentFrame() {
-    if (!audioState.enabled || !mainView) return;
+    if (!mainView || (!audioState.enabled && !heldNotes.size)) {
+      stopAudio();
+      return;
+    }
     ensureAudio();
     if (audioCtx.state === "suspended") audioCtx.resume();
+    const hz = frequency();
+    const now = audioCtx.currentTime;
+    // Keep the oscillator in phase when scrubbing or scanning frames.
+    const start = currentSource?.hz === hz ? currentSource.start : now;
     stopAudio();
     const bytes = effectiveBytes(mainView.wt, mainView.frameIndex);
     const buf = audioCtx.createBuffer(1, bytes.length, audioCtx.sampleRate);
@@ -297,9 +362,13 @@
     const src = audioCtx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
-    src.connect(masterGain);
-    src.start();
-    currentSource = src;
+    src.playbackRate.value = hz * buf.duration;
+    const envelope = audioCtx.createGain();
+    envelope.gain.setValueAtTime(0, now);
+    envelope.gain.linearRampToValueAtTime(1, now + 0.005);
+    src.connect(envelope).connect(masterGain);
+    src.start(now, ((now - start) * hz % 1) * buf.duration);
+    currentSource = { src, gain: envelope.gain, hz, start };
   }
 
   const sidebar = document.getElementById("sidebar");
@@ -307,6 +376,88 @@
 
   const thumbs = [];          // { canvas, wt }
   let mainView = null;        // populated by selectWavetable
+
+  const instrument = document.createElement("div");
+  instrument.className = "instrument";
+  instrument.innerHTML = `
+    <div class="keys" role="group" aria-label="Play wavetable"></div>
+    <div>
+      <div class="octave">
+        <button aria-label="Octave down">−</button>
+        <span></span>
+        <button aria-label="Octave up">+</button>
+      </div>
+      <output></output>
+    </div>`;
+  const keys = instrument.querySelector(".keys");
+  const [down, up] = instrument.querySelectorAll("button");
+  const notes = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B", "C"];
+  const shortcuts = "awsedftgyhujk";
+
+  function updateKeyboard() {
+    const { octave, note } = audioState;
+    down.disabled = octave <= 1;
+    up.disabled = octave >= 7;
+    instrument.querySelector("span").textContent = "oct " + octave;
+    const name = i => notes[i] + (octave + Math.floor(i / 12));
+    instrument.querySelector("output").textContent = name(note) + " · " + frequency().toFixed(2) + " Hz";
+    Array.from(keys.children).forEach((key, i) => {
+      key.title = name(i) + " (" + shortcuts[i].toUpperCase() + ")";
+      key.setAttribute("aria-label", key.title);
+      key.classList.toggle("playing", i === note && (audioState.enabled || heldNotes.size > 0));
+    });
+    playCurrentFrame();
+  }
+
+  down.onclick = () => { audioState.octave--; updateKeyboard(); };
+  up.onclick = () => { audioState.octave++; updateKeyboard(); };
+
+  function press(id, note) {
+    heldNotes.set(id, note);
+    audioState.note = note;
+    updateKeyboard();
+  }
+
+  function release(id) {
+    if (!heldNotes.delete(id)) return;
+    if (heldNotes.size) audioState.note = Array.from(heldNotes.values()).pop();
+    updateKeyboard();
+  }
+
+  let whiteCount = 0;
+  notes.forEach((name, i) => {
+    const key = document.createElement("button");
+    key.textContent = shortcuts[i].toUpperCase();
+    if (name.includes("♯")) {
+      key.className = "sharp";
+      key.style.left = (whiteCount * 12.5) + "%";
+    } else {
+      whiteCount++;
+    }
+    key.onpointerdown = e => {
+      if (e.button !== 0) return;
+      key.setPointerCapture(e.pointerId);
+      press(e.pointerId, i);
+    };
+    keys.appendChild(key);
+  });
+
+  window.addEventListener("keydown", e => {
+    if (!mainView || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const note = keys.contains(e.target) && ["Space", "Enter"].includes(e.code)
+      ? Array.from(keys.children).indexOf(e.target)
+      : e.key.length === 1 ? shortcuts.indexOf(e.key.toLowerCase()) : -1;
+    if (note < 0) return;
+    e.preventDefault();
+    press(e.code, note);
+  });
+  document.addEventListener("lostpointercapture", e => release(e.pointerId));
+  window.addEventListener("keyup", e => release(e.code));
+  window.addEventListener("blur", () => {
+    heldNotes.clear();
+    updateKeyboard();
+  });
+  updateKeyboard();
 
   function buildSidebar() {
     const readmeItem = document.createElement("div");
@@ -444,8 +595,7 @@
 
     audioToggle.addEventListener("change", () => {
       audioState.enabled = audioToggle.checked;
-      if (audioState.enabled) playCurrentFrame();
-      else stopAudio();
+      updateKeyboard();
     });
     volSlider.addEventListener("input", () => {
       audioState.volume = parseInt(volSlider.value, 10) / 100;
@@ -455,7 +605,7 @@
     const grid = document.createElement("div");
     grid.className = "grid";
 
-    main.replaceChildren(title, bigCanvas, scrub, controls, grid);
+    main.replaceChildren(title, bigCanvas, scrub, controls, instrument, grid);
 
     mainView = {
       wt,
@@ -480,8 +630,9 @@
   function showReadme() {
     document.querySelectorAll(".wt-item").forEach(el => el.classList.remove("active"));
     document.querySelector(".readme-item")?.classList.add("active");
-    stopAudio();
     mainView = null;
+    heldNotes.clear();
+    updateKeyboard();
 
     const content = document.createElement("div");
     content.className = "readme-content";
@@ -496,7 +647,7 @@
           <ul>
           <li>The left pane shows a list of wavetables, along with an animated thumbnail of that wavetable. Click on the animation or wavetable name to see a more detailed view on the right, with a grid view of all 64 waveforms in the wavetable.</li>
           <li>The top shows a larger view of the wavetable that you can scrub through manually with the slider. You can also toggle <em>autoscan</em> to have it cycle automatically.</li>
-          <li>To listen to the wavetable, toggle <em>playback</em>. The waveform is played at 44.1kHz, which for these 256-sample waveforms plays at about 172Hz, which isn't a specific note but is close to F3 (F5 on the M8).</li>
+          <li>Hold a piano key or its letter on your computer keyboard to preview the current frame. Use − and + to change octaves. The keys span C to C in equal temperament (A4 = 440 Hz). Enable <em>playback</em> to sustain the last note while browsing or scanning frames.</li>
           <li>Internally, there are only 64 waveforms in each wavetable. The M8 applies linear interpolation between frames to stretch these wavetables across the 0-255 range. 
           The <em>interpolate</em> checkbox (enabled by default)  applies an approximation of this interpolation to the visualization and the audio playback. You can turn it off to see and hear the original 64 wavetables. Note that in this app, the interpolation is only to the nearest integer index; 
           the M8 interpolation is more fine-grained. Moreover, M8's WAVSYNTH applies antialiasing on the wavetables, so they'll sound a bit nicer.</li>
