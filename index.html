@@ -91,7 +91,7 @@
     flex-wrap: wrap;
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
     max-width: 720px;
     margin: 0 0 20px 0;
     font-size: 12px;
@@ -113,8 +113,13 @@
   .controls .vol-label {
     color: var(--muted);
   }
+  .controls label.vol-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .controls input[type="range"] {
-    flex: 0 0 140px;
+    width: 120px;
     accent-color: var(--accent);
   }
   .instrument {
@@ -278,7 +283,7 @@
   function pretty(name) { return name.replace(/_/g, ":"); }
 
   // persistent UI state across wavetable switches
-  const uiState = { autoScan: false, interpolate: true, speedDivisor: 1 };
+  const uiState = { autoScan: false, interpolate: false, speedDivisor: 1 };
   const INTERP_FACTOR = 4;  // M8 hardware: 256 logical positions / 64 stored frames
   const SPEED_DIVISORS = [4, 2, 1];  // slider index 0..2 = slowest..fastest
 
@@ -558,9 +563,9 @@
     audioToggle.checked = audioState.enabled;
     audioToggleLabel.appendChild(audioToggle);
     audioToggleLabel.appendChild(document.createTextNode("playback"));
-    const volSpan = document.createElement("span");
-    volSpan.className = "vol-label";
-    volSpan.textContent = "vol";
+    const volLabel = document.createElement("label");
+    volLabel.className = "vol-label";
+    volLabel.textContent = "vol";
     const volSlider = document.createElement("input");
     volSlider.type = "range";
     volSlider.min = "0";
@@ -573,8 +578,8 @@
     controls.appendChild(speedSlider);
     controls.appendChild(speedValue);
     controls.appendChild(audioToggleLabel);
-    controls.appendChild(volSpan);
-    controls.appendChild(volSlider);
+    volLabel.appendChild(volSlider);
+    controls.appendChild(volLabel);
 
     interp.addEventListener("change", () => {
       const wasOn = uiState.interpolate;
@@ -649,8 +654,8 @@
           <li>The top shows a larger view of the wavetable that you can scrub through manually with the slider. You can also toggle <em>autoscan</em> to have it cycle automatically.</li>
           <li>Hold a piano key or its letter on your computer keyboard to preview the current frame. Use − and + to change octaves. The keys span C to C in equal temperament (A4 = 440 Hz). Enable <em>playback</em> to sustain the last note while browsing or scanning frames.</li>
           <li>Internally, there are only 64 waveforms in each wavetable. The M8 applies linear interpolation between frames to stretch these wavetables across the 0-255 range. 
-          The <em>interpolate</em> checkbox (enabled by default)  applies an approximation of this interpolation to the visualization and the audio playback. You can turn it off to see and hear the original 64 wavetables. Note that in this app, the interpolation is only to the nearest integer index; 
-          the M8 interpolation is more fine-grained. Moreover, M8's WAVSYNTH applies antialiasing on the wavetables, so they'll sound a bit nicer.</li>
+          By default, you see and hear the 64 stored frames. Enable <em>interpolate</em> to approximate the M8 interpolation in both the visualization and audio playback. This app interpolates only to the nearest integer index.
+          The M8 interpolation is more fine-grained. Moreover, M8's WAVSYNTH applies antialiasing on the wavetables, so they'll sound a bit nicer.</li>
           </ul>
       </p>
       <h3>note</h3>
